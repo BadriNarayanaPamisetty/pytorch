@@ -24,6 +24,7 @@
 
 #include <torch/csrc/distributed/c10d/nccl2/Logging.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/NCCLMemAllocator.hpp>
+#include <torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLLazy.hpp>
 #include <torch/csrc/distributed/c10d/nccl2/WindowNCCL.hpp>
 
 namespace c10d::nccl2 {
@@ -384,9 +385,56 @@ std::shared_ptr<NCCLMemAllocator> ProcessGroupNCCL::getMemAllocator(bool symm) {
   std::lock_guard<std::mutex> lock(symm_allocator_mutex_);
   if (!symm_allocator_) {
     symm_allocator_ = std::make_shared<NCCLMemAllocator>(/*symm=*/true);
-    symm_allocator_->attach(*this);
+    attachSymmAllocatorLocked(symm_allocator_);
   }
   return symm_allocator_;
+}
+
+std::shared_ptr<c10::Allocator> ProcessGroupNCCL::newMemAllocator(
+    const std::vector<c10::intrusive_ptr<::c10d::Backend>>& others,
+    bool symm) {
+  std::vector<ProcessGroupNCCL*> pgs{this};
+  for (const auto& backend : others) {
+    if (auto* lazy = dynamic_cast<ProcessGroupNCCLLazy*>(backend.get())) {
+      pgs.push_back(lazy->getPrimary().get());
+      continue;
+    }
+    auto* pg = dynamic_cast<ProcessGroupNCCL*>(backend.get());
+    TORCH_CHECK(
+        pg != nullptr,
+        "Expected the nccl or nccl-lazy backend, got ",
+        backend->getBackendName());
+    pgs.push_back(pg);
+  }
+  const auto device = at::cuda::current_device();
+  for (auto* pg : pgs) {
+    // A process group gets its device on first use.
+    const auto pgDevice = pg->device_.index();
+    TORCH_CHECK(
+        pgDevice == -1 || pgDevice == device,
+        "The current device is cuda:",
+        static_cast<int>(device),
+        " but a process group is bound to ",
+        pg->device_);
+  }
+  if (!symm) {
+    return NCCLMemAllocator::global();
+  }
+  auto allocator = std::make_shared<NCCLMemAllocator>(/*symm=*/true);
+  for (auto* pg : pgs) {
+    std::lock_guard<std::mutex> lock(pg->symm_allocator_mutex_);
+    pg->attachSymmAllocatorLocked(allocator);
+  }
+  return allocator;
+}
+
+void ProcessGroupNCCL::attachSymmAllocatorLocked(
+    const std::shared_ptr<NCCLMemAllocator>& allocator) {
+  std::erase_if(symm_allocators_, [&](const auto& attached) {
+    return attached.expired() || attached.lock() == allocator;
+  });
+  symm_allocators_.emplace_back(allocator);
+  allocator->attach(*this);
 }
 
 bool ProcessGroupNCCL::supportsTensorAlloc(c10::DeviceIndex deviceIdx) {
