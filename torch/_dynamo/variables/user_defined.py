@@ -1713,9 +1713,7 @@ class UserDefinedClassVariable(UserDefinedVariable):
                         *graph_break_hints.SUPPORTABLE,
                     ],
                 )
-            return variables.DictBuiltinVariable.call_custom_dict(
-                tx, dict, *args, **kwargs
-            )
+            return variables.DictBuiltinVariable.construct_dict(tx, *args, **kwargs)
         elif self.value is collections.deque:
             maxlen = variables.ConstantVariable.create(None)
 
@@ -3523,8 +3521,12 @@ class UserDefinedObjectVariable(UserDefinedVariable):
                     hints=[*graph_break_hints.FUNDAMENTAL],
                 )
 
-            if isinstance(self, ConstDictVariable) and self.is_view_descriptor(method):
-                return self.call_method_descriptor(tx, method, args, kwargs)
+            if isinstance(self, ConstDictVariable) and isinstance(
+                method, types.MethodDescriptorType
+            ):
+                result = self.call_method_descriptor(tx, method, args, kwargs)
+                if result is not None:
+                    return result
             overloaded = (
                 self._base_methods is not None and method not in self._base_methods
             )
@@ -3874,7 +3876,10 @@ class UserDefinedObjectVariable(UserDefinedVariable):
                     )
                 )
 
-            out_source = mro_attr_source(tx, type(self.value), self.cls_source, name)
+            raw = isinstance(self, UserDefinedDictVariable)
+            out_source = mro_attr_source(
+                tx, type(self.value), self.cls_source, name, raw_metadata=raw
+            )
             if out_source is not None:
                 return out_source
 
@@ -5413,20 +5418,15 @@ class UserDefinedDictVariable(UserDefinedObjectVariable, ConstDictVariable):
         args: list[VariableTracker],
         kwargs: dict[str, VariableTracker],
     ) -> VariableTracker:
-        # Inherited dict/OrderedDict __init__ populates the underlying storage
-        # (CPython dict_init == dict.update); defaultdict.__init__'s first arg
-        # is the default_factory and has its own path.  Mirrors call_method's
-        # __init__ handling.
-        if self._maybe_get_baseclass_method("__init__") in (
-            dict.__init__,
-            collections.OrderedDict.__init__,
-        ):
+        init = self._maybe_get_baseclass_method("__init__")
+        if init is collections.OrderedDict.__init__:
+            return OrderedDictVariable.tp_init_impl(self, tx, args, kwargs)
+        if init is dict.__init__:
             # dict_init calls the real C-level update directly, bypassing any
             # subclass override of update() -- self.call_method would
             # dispatch to an override if the subclass defines one, which is
             # wrong here (verified by CPython's test_override_update).
-            ConstDictVariable.call_method(self, tx, "update", args, kwargs)
-            return variables.ConstantVariable.create(None)
+            return ConstDictVariable.tp_init_impl(self, tx, args, kwargs)
         return super().tp_init_impl(tx, args, kwargs)
 
     def debug_repr(self) -> str:
@@ -5479,6 +5479,7 @@ class DefaultDictVariable(ConstDictVariable):
     """
 
     _cpython_type = collections.defaultdict
+    default_factory_modified = False
 
     def __init__(
         self,
@@ -5564,7 +5565,8 @@ class DefaultDictVariable(ConstDictVariable):
         se = tx.output.side_effects
         if not se.is_attribute_mutation(self):
             se.track_attribute_mutation_new(self)
-        se.store_attr(self, "default_factory", value)
+        se.mutation(self)
+        self.default_factory_modified = True
         return variables.ConstantVariable.create(None)
 
     # ref: defdict_members[] in CPython Modules/_collectionsmodule.c
@@ -5632,14 +5634,6 @@ class DefaultDictVariable(ConstDictVariable):
         new.call_method(tx, "update", [right], {})
         return new
 
-    def nb_inplace_or_impl(
-        self,
-        tx: "InstructionTranslatorBase",
-        other: VariableTracker,
-    ) -> VariableTracker:
-        self.call_method(tx, "update", [other], {})
-        return self
-
     def tp_init_impl(
         self,
         tx: "InstructionTranslatorBase",
@@ -5651,12 +5645,7 @@ class DefaultDictVariable(ConstDictVariable):
         # Extract default_factory, delegate rest to dict.__init__
         if len(args) >= 1:
             if self.is_supported_factory(args[0]):
-                self.default_factory = args[0]
-                tx.output.side_effects.store_attr(
-                    self,
-                    "default_factory",
-                    self.default_factory,
-                )
+                self._set_default_factory(tx, args[0])
                 args = list(args[1:])
             else:
                 # CPython raises TypeError for non-callable first arg
@@ -5665,6 +5654,8 @@ class DefaultDictVariable(ConstDictVariable):
                     tx,
                     args=["first argument must be callable or None"],
                 )
+        else:
+            self._set_default_factory(tx, None)
         # Remaining args go to dict.__init__ (== dict.update) on this object.
         return ConstDictVariable.tp_init_impl(self, tx, args, kwargs)
 
