@@ -40,6 +40,7 @@ from torch.testing._internal.common_cuda import (
     SM53OrLater, SM80OrLater, SM90OrLater, PLATFORM_SUPPORTS_MXFP8_CAST, with_tf32_off, TEST_CUDNN,
     _get_torch_cuda_version,
 )
+from torch.testing._internal.common_xpu import PLATFORM_SUPPORTS_FLASH_ATTENTION_XPU
 from torch.testing._internal.common_quantized import (
     _bfloat16_to_float4_e2m1fn_x2,
 )
@@ -17643,7 +17644,7 @@ op_db: list[OpInfo] = [
         supports_forward_ad=False,
         check_batched_forward_grad=False,
         decorators=[skipCUDAIf(not PLATFORM_SUPPORTS_FLASH_ATTENTION, "This platform doesn't support Flash Attention"),
-                    skipXPUIf(not PLATFORM_SUPPORTS_FLASH_ATTENTION, "This platform doesn't support Flash Attention")],
+                    skipXPUIf(not PLATFORM_SUPPORTS_FLASH_ATTENTION_XPU, "XPU Flash Attention is not supported")],
         skips=(
             # Checking the scalar value of the philox seed and offset
             DecorateInfo(unittest.expectedFailure, 'TestCompositeCompliance', 'test_operator', device_type=('cuda', 'xpu')),
