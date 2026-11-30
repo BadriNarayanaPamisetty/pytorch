@@ -2332,6 +2332,10 @@ class PrecompileSession(Generic[_P, _R]):
         }
         for n, t in package.graph_break_op_devices:
             op_devices.setdefault(n, set()).add(t)
+        # Per Inductor backend, the config load post-compiles it under: CUDA
+        # graphs on if one of its graphs compiled for them, so that a graph runs
+        # as one only if it did, and one that did not is not counted as skipped.
+        cudagraph_config: dict[str, dict[str, bool]] = {}
         for backend_id, artifact in backends.items():
             # Unlike a make_fx capture, the graph's ops stay even if Inductor
             # decomposed them, since the frame's guards can name them.
@@ -2340,9 +2344,13 @@ class PrecompileSession(Generic[_P, _R]):
                 # Inductor's code also calls the ops a post-grad pass inserted,
                 # and those of the backward.
                 compiled = (artifact.content.compiled_fw, artifact.content.compiled_bw)
+                flags: list[bool] = []
                 for result in (c.result for c in compiled if c is not None):
                     if isinstance(result, CompiledFxGraph):
                         names |= _called_op_names(result.source_code)
+                        flags.append(result.cudagraph_info is not None)
+                if flags:
+                    cudagraph_config[backend_id] = {"triton.cudagraphs": any(flags)}
             for n in names:
                 op_devices.setdefault(n, set()).update(
                     package.device_types.get(backend_id, ())
@@ -2378,6 +2386,7 @@ class PrecompileSession(Generic[_P, _R]):
             summary,
             self._backend_name,
             self._fn,
+            cudagraph_config=cudagraph_config,
             inductor_options=options,
             **sections,
         )
