@@ -1451,6 +1451,20 @@ static void registerCudaPluggableAllocator(PyObject* module) {
              allocator) {
         torch::cuda::CUDAPluggableAllocator::changeCurrentAllocator(allocator);
       });
+  m.def(
+      "_cuda_armCaptureRouting",
+      &torch::cuda::CUDAPluggableAllocator::armCaptureRouting,
+      py::arg("allocator"),
+      py::arg("pool"));
+  m.def(
+      "_cuda_disarmCaptureRouting",
+      // (whether the routed capture began, whether another capture began or
+      // ended while routing)
+      []() {
+        const auto outcome =
+            torch::cuda::CUDAPluggableAllocator::disarmCaptureRouting();
+        return std::make_tuple(outcome.routed_capture, outcome.other_capture);
+      });
   py::class_<
       torch::cuda::CUDAPluggableAllocator::CUDAPluggableAllocator,
       c10::cuda::CUDACachingAllocator::CUDAAllocator,
