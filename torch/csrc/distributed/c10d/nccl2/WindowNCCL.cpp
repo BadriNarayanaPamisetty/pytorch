@@ -193,6 +193,7 @@ c10::intrusive_ptr<::c10d::Work> WindowNCCL::put(
       "WindowNCCL: source tensor is not in a registered symmetric window; "
       "register it collectively before calling put");
 
+  auto operation_lock = pg_->acquireOperationLock();
   cudaStream_t stream = pg_->getOperationStream(asyncOp);
   auto timeout = pg_->operationTimeout(opts.timeout);
   auto work = pg_->createWork(stream, timeout, tensor);
@@ -222,8 +223,7 @@ c10::intrusive_ptr<::c10d::Work> WindowNCCL::put(
   }
   pg_->waitForNcclOperation(
       nccl_api_->groupEnd(), timeout, "NCCL GroupEnd failed");
-  work->recordEnd();
-  pg_->enqueueWork(work, stream);
+  pg_->finishWork(work, stream);
   return work;
 }
 
@@ -234,6 +234,7 @@ c10::intrusive_ptr<::c10d::Work> WindowNCCL::signal(
   checkWindowAndThrow();
   checkPeerRankAndThrow(peerRank);
   c10::cuda::CUDAGuard device_guard(pg_->getDevice());
+  auto operation_lock = pg_->acquireOperationLock();
   cudaStream_t stream = pg_->getOperationStream(asyncOp);
   auto timeout = pg_->operationTimeout(opts.timeout);
   auto work = pg_->createWork(stream, timeout);
@@ -258,8 +259,7 @@ c10::intrusive_ptr<::c10d::Work> WindowNCCL::signal(
   }
   pg_->waitForNcclOperation(
       nccl_api_->groupEnd(), timeout, "NCCL GroupEnd failed");
-  work->recordEnd();
-  pg_->enqueueWork(work, stream);
+  pg_->finishWork(work, stream);
   return work;
 }
 
@@ -270,6 +270,7 @@ c10::intrusive_ptr<::c10d::Work> WindowNCCL::wait_signal(
   checkWindowAndThrow();
   checkPeerRankAndThrow(peerRank);
   c10::cuda::CUDAGuard device_guard(pg_->getDevice());
+  auto operation_lock = pg_->acquireOperationLock();
   cudaStream_t stream = pg_->getOperationStream(asyncOp);
   auto timeout = pg_->operationTimeout(opts.timeout);
   auto work = pg_->createWork(stream, timeout);
@@ -294,8 +295,7 @@ c10::intrusive_ptr<::c10d::Work> WindowNCCL::wait_signal(
   }
   pg_->waitForNcclOperation(
       nccl_api_->groupEnd(), timeout, "NCCL GroupEnd failed");
-  work->recordEnd();
-  pg_->enqueueWork(work, stream);
+  pg_->finishWork(work, stream);
   return work;
 }
 
