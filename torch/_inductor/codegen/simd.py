@@ -3923,7 +3923,7 @@ class SIMDScheduling(BaseScheduling):
         kernel.deallocate_workspaces()
 
         if node2_epilogue:
-            self._codegen_nodes(node2_epilogue)
+            self._codegen_nodes(node2_epilogue, fused_group=node2.group[1])
 
         self.free_buffers_in_scheduler()
 
@@ -4429,10 +4429,31 @@ class SIMDScheduling(BaseScheduling):
                         value_resolver=value_resolver,
                     )
 
+    @staticmethod
+    def _kernel_group(
+        nodes: Sequence[BaseSchedulerNode],
+        fused_group: tuple[Any, ...] | None = None,
+    ) -> tuple[Any, ...]:
+        """
+        (numel, rnumel) of one kernel for ``nodes``. Mix-order codegen can remove
+        the only reduction of a fused node. The pointwise nodes left can then have
+        sizes that fit together only in the fused node's loop shape,
+        ``fused_group``: inside the reduction loop, or outside it.
+        """
+        _, group = max(nodes, key=lambda x: int(x.is_reduction())).group
+        if (
+            fused_group is not None
+            and not any(node.is_reduction() for node in nodes)
+            and any(node.group[1] != group for node in nodes)
+        ):
+            return fused_group
+        return group
+
     def _codegen_nodes(
         self,
         nodes: Sequence[scheduler.SchedulerNode],
         coalesce_analysis: CoalesceVarAnalysis | None = None,
+        fused_group: tuple[Any, ...] | None = None,
     ):
         if not self.scheduler:
             raise AssertionError("expected self.scheduler to be set")
@@ -4441,7 +4462,7 @@ class SIMDScheduling(BaseScheduling):
         ]
         if not nodes:
             return
-        _, (numel, rnumel) = max(nodes, key=lambda x: int(x.is_reduction())).group
+        numel, rnumel = self._kernel_group(nodes, fused_group)
         node_schedule = self.generate_node_schedule(nodes, numel, rnumel)
         schedule_log.debug("Schedule:\n %s", node_schedule)
 
@@ -4575,16 +4596,18 @@ class SIMDScheduling(BaseScheduling):
         if split is not None and split[2] < len(nodes):
             return self._codegen_native_matmul_row_epilogue(nodes)
 
+        fused_group = node.group[1]
         if torch._inductor.config.triton.coalesce_tiling_analysis:
             if len(nodes) != len(node.get_nodes()):
                 if not self.scheduler:
                     raise AssertionError("expected self.scheduler to be set")
                 node = scheduler.FusedSchedulerNode(self.scheduler, nodes)
+                node.group = (node.group[0], self._kernel_group(nodes, fused_group))
             coalesce_analysis = node.get_coalesce_analysis()
         else:
             coalesce_analysis = None
 
-        return self._codegen_nodes(nodes, coalesce_analysis)  # type: ignore[arg-type]
+        return self._codegen_nodes(nodes, coalesce_analysis, fused_group)  # type: ignore[arg-type]
 
     def _kernel_features_from_nodes(
         self,
